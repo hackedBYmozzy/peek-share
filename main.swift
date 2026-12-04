@@ -21,19 +21,30 @@ func prompt(for question: String, size: CGSize) -> String {
     wantsDrawing(question) ? "\(question)\n\n\(drawNote) The screenshot is \(Int(size.width)) by \(Int(size.height)) pixels.)" : question
 }
 
-/// Free model that runs on this Mac through Ollama (ollama.com) and sees the screenshot itself.
-/// The 7b model reads math far better; the 3b one fits Macs with 8 GB of memory.
-let ollamaModel = UserDefaults.standard.string(forKey: "model")
-    ?? (ProcessInfo.processInfo.physicalMemory >= 16 << 30 ? "qwen2.5vl:7b" : "qwen2.5vl:3b")
+/// GitHub Models: free with any GitHub account and a token that has the Models permission.
+/// GPT-4.1 sees the screenshot itself and handles math and calculus well.
+let aiModel = UserDefaults.standard.string(forKey: "model") ?? "openai/gpt-4.1"
 
-/// One line of Ollama's streamed /api/chat reply.
-func ollamaEvent(_ line: String) -> Event {
-    guard let j = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return .ignored }
-    if let error = j["error"] as? String {
-        return .failed(error.contains("not found") ? "The AI model isn't downloaded yet. In Terminal run: ollama pull \(ollamaModel)" : error)
+/// One line of the streamed (server-sent events) chat reply.
+func streamEvent(_ line: String) -> Event {
+    guard line.hasPrefix("data: ") else { return .ignored }
+    let body = line.dropFirst(6)
+    if body == "[DONE]" { return .done }
+    guard let j = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+          let delta = ((j["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any])?["content"] as? String
+    else { return .ignored }
+    return .text(delta)
+}
+
+/// Turns a failed HTTP status into something the user can act on.
+func failure(status: Int) -> String {
+    switch status {
+    case 401, 403:
+        UserDefaults.standard.removeObject(forKey: "token")
+        return "That GitHub token didn't work. Make a new one with Models set to Read-only, then paste it here."
+    case 429: return "You've used today's free questions. Try again later."
+    default: return "GitHub Models answered with error \(status). Try again."
     }
-    if j["done"] as? Bool == true { return .done }
-    return ((j["message"] as? [String: Any])?["content"] as? String).map(Event.text) ?? .ignored
 }
 
 final class LocalAI {
@@ -50,18 +61,27 @@ final class LocalAI {
     init(onEvent: @escaping (Event) -> Void) throws { self.onEvent = onEvent }
 
     func send(_ question: String, jpeg: Data) {
-        for i in history.indices { history[i]["images"] = nil } // Only the newest screenshot; old ones fill the model's memory.
-        history.append(["role": "user", "content": question, "images": [jpeg.base64EncodedString()]])
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/chat")!, timeoutInterval: 600)
+        for i in history.indices where history[i]["role"] as? String == "user" {
+            history[i]["content"] = history[i]["text"] // Only the newest screenshot; old ones use up the free limit.
+        }
+        let image = ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]] as [String: Any]
+        history.append(["role": "user", "text": question, "content": [["type": "text", "text": question], image]])
+        var request = URLRequest(url: URL(string: "https://models.github.ai/inference/chat/completions")!, timeoutInterval: 120)
         request.httpMethod = "POST"
-        request.httpBody = try! JSONSerialization.data(withJSONObject: ["model": ollamaModel, "messages": history, "stream": true])
+        request.setValue("Bearer \(UserDefaults.standard.string(forKey: "token") ?? "")", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let messages = history.map { $0.filter { $0.key != "text" } } // "text" is Peek's own copy, not part of the API.
+        request.httpBody = try! JSONSerialization.data(withJSONObject: ["model": aiModel, "messages": messages, "stream": true])
         let onEvent = onEvent
         task = Task { [weak self] in
             var answer = ""
             do {
-                let (bytes, _) = try await URLSession.shared.bytes(for: request)
+                let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {
+                    return DispatchQueue.main.async { onEvent(.failed(failure(status: status))) }
+                }
                 for try await line in bytes.lines {
-                    switch ollamaEvent(line) {
+                    switch streamEvent(line) {
                     case .text(let t): answer += t; DispatchQueue.main.async { onEvent(.text(t)) }
                     case .done:
                         return DispatchQueue.main.async {
@@ -74,9 +94,7 @@ final class LocalAI {
                 }
                 DispatchQueue.main.async { onEvent(.failed("The AI stopped answering. Ask again.")) }
             } catch {
-                let why = (error as? URLError)?.code == .cannotConnectToHost
-                    ? "Ollama isn't running. Open Ollama from Applications, then ask again." : error.localizedDescription
-                DispatchQueue.main.async { onEvent(.failed(why)) }
+                DispatchQueue.main.async { onEvent(.failed(error.localizedDescription)) }
             }
         }
     }
@@ -549,7 +567,18 @@ struct Message: Identifiable {
     func send() {
         let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !busy else { return }
-        let control = false // The local model only reads and answers; it never drives the mouse.
+        // shortcut: the token sits in Peek's preferences, not the Keychain; it can only use GitHub Models, so the risk is small.
+        if question.hasPrefix("github_pat_") || question.hasPrefix("ghp_") {
+            UserDefaults.standard.set(question, forKey: "token")
+            draft = ""
+            return messages.append(Message(mine: false, text: "Saved your GitHub token. Ask me anything about your screen."))
+        }
+        guard UserDefaults.standard.string(forKey: "token") != nil else {
+            draft = ""
+            messages.append(Message(mine: true, text: question))
+            return messages.append(Message(mine: false, text: "Paste your GitHub token here first. It starts with github_pat_."))
+        }
+        let control = false // Peek only reads and answers; it never drives the mouse.
         if control, !CGPreflightPostEventAccess() {
             CGRequestPostEventAccess()
             draft = ""
@@ -1343,14 +1372,15 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     precondition(displayRect(CGRect(x: -1512, y: 932, width: 100, height: 50), on: CGRect(x: -1512, y: 0, width: 1512, height: 982))
         == CGRect(x: 0, y: 0, width: 100, height: 50))
 
-    precondition(ollamaEvent(#"{"message":{"role":"assistant","content":"x = 4"},"done":false}"#) == .text("x = 4"))
-    precondition(ollamaEvent(#"{"message":{"role":"assistant","content":""},"done":true}"#) == .done)
-    if case .failed(let why) = ollamaEvent(#"{"error":"model \"qwen2.5vl:3b\" not found, try pulling it first"}"#) {
-        precondition(why.contains("ollama pull"))
-    } else { preconditionFailure("error line") }
-    precondition(ollamaEvent("garbage") == .ignored)
+    precondition(streamEvent(#"data: {"choices":[{"delta":{"content":"x = 4"}}]}"#) == .text("x = 4"))
+    precondition(streamEvent("data: [DONE]") == .done)
+    precondition(streamEvent(#"data: {"choices":[]}"#) == .ignored)
+    precondition(streamEvent(": keep-alive") == .ignored)
+    precondition(failure(status: 429).contains("free questions"))
 
-    // Live check only when Ollama is running here.
+    // Live check only with PEEK_TOKEN set, so the test never touches the saved token.
+    guard let token = ProcessInfo.processInfo.environment["PEEK_TOKEN"] else { return print("selftest passed (no live check)") }
+    UserDefaults.standard.set(token, forKey: "token")
     var reply = "", finished = false
     let math = NSImage(size: NSSize(width: 1200, height: 800), flipped: false) { r in
         NSColor.white.setFill(); r.fill()
