@@ -1222,7 +1222,9 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
 
     private func frame(for state: IslandState) -> CGRect {
         let size = state == .expanded ? island.size : island.pillSize
-        let width = size.width + 60, height = size.height + 40 // Room for the shadow.
+        // Room for the shadow only when open: the pill's window must end at the menu bar, or it blocks the browser tabs under it.
+        let pad = state == .expanded ? CGSize(width: 60, height: 40) : .zero
+        let width = size.width + pad.width, height = size.height + pad.height
         return CGRect(x: screen.midX - width / 2, y: screen.maxY - height, width: width, height: height)
     }
 
