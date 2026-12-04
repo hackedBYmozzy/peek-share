@@ -21,17 +21,33 @@ func prompt(for question: String, size: CGSize) -> String {
     wantsDrawing(question) ? "\(question)\n\n\(drawNote) The screenshot is \(Int(size.width)) by \(Int(size.height)) pixels.)" : question
 }
 
-/// GitHub Models: free with any GitHub account and a token that has the Models permission.
-/// GPT-4.1 sees the screenshot itself and handles math and calculus well.
-let aiModel = UserDefaults.standard.string(forKey: "model") ?? "openai/gpt-4.1"
+/// OpenRouter's free models that read images, best at math first. Free models come and go,
+/// so the list is checked once per launch and "openrouter/free" (any free model) is the last resort.
+var visionModels: [String]?
+func freeVisionModels() async -> [String] {
+    if let visionModels { return visionModels }
+    let preferred = ["google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-26b-a4b-it:free"]
+    var free: [String] = []
+    if let (data, _) = try? await URLSession.shared.data(from: URL(string: "https://openrouter.ai/api/v1/models")!),
+       let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [[String: Any]] {
+        free = list.filter {
+            let price = $0["pricing"] as? [String: Any], inputs = ($0["architecture"] as? [String: Any])?["input_modalities"] as? [String]
+            return price?["prompt"] as? String == "0" && inputs?.contains("image") == true
+        }.compactMap { $0["id"] as? String }
+    }
+    let picked = Array(preferred.filter(free.contains).prefix(2)) + ["openrouter/free"]
+    if !free.isEmpty { visionModels = picked } // Retry the list next time if it couldn't be read.
+    return picked
+}
 
 /// One line of the streamed (server-sent events) chat reply.
 func streamEvent(_ line: String) -> Event {
-    guard line.hasPrefix("data: ") else { return .ignored }
-    let body = line.dropFirst(6)
+    guard line.hasPrefix("data:") else { return .ignored } // Lines starting ":" are keep-alives.
+    let body = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
     if body == "[DONE]" { return .done }
-    guard let j = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
-          let delta = ((j["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any])?["content"] as? String
+    guard let j = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else { return .ignored }
+    if let error = (j["error"] as? [String: Any])?["message"] as? String { return .failed(error) }
+    guard let delta = ((j["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any])?["content"] as? String
     else { return .ignored }
     return .text(delta)
 }
@@ -41,9 +57,9 @@ func failure(status: Int) -> String {
     switch status {
     case 401, 403:
         UserDefaults.standard.removeObject(forKey: "token")
-        return "That GitHub token didn't work. Make a new one with Models set to Read-only, then paste it here."
-    case 429: return "You've used today's free questions. Try again later."
-    default: return "GitHub Models answered with error \(status). Try again."
+        return "That OpenRouter key didn't work. Make a new one at openrouter.ai/settings/keys and paste it here."
+    case 429: return "The free AI is busy or today's free questions are used up. Try again in a minute, or tomorrow."
+    default: return "OpenRouter answered with error \(status). Try again."
     }
 }
 
@@ -66,16 +82,18 @@ final class LocalAI {
         }
         let image = ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]] as [String: Any]
         history.append(["role": "user", "text": question, "content": [["type": "text", "text": question], image]])
-        var request = URLRequest(url: URL(string: "https://models.github.ai/inference/chat/completions")!, timeoutInterval: 120)
+        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!, timeoutInterval: 180)
         request.httpMethod = "POST"
         request.setValue("Bearer \(UserDefaults.standard.string(forKey: "token") ?? "")", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Peek", forHTTPHeaderField: "X-Title")
         let messages = history.map { $0.filter { $0.key != "text" } } // "text" is Peek's own copy, not part of the API.
-        request.httpBody = try! JSONSerialization.data(withJSONObject: ["model": aiModel, "messages": messages, "stream": true])
         let onEvent = onEvent
         task = Task { [weak self] in
             var answer = ""
             do {
+                // "models" makes OpenRouter fall back to the next one when a free model is busy.
+                request.httpBody = try JSONSerialization.data(withJSONObject: ["models": await freeVisionModels(), "messages": messages, "stream": true])
                 let (bytes, response) = try await URLSession.shared.bytes(for: request)
                 if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {
                     return DispatchQueue.main.async { onEvent(.failed(failure(status: status))) }
@@ -567,16 +585,16 @@ struct Message: Identifiable {
     func send() {
         let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !busy else { return }
-        // shortcut: the token sits in Peek's preferences, not the Keychain; it can only use GitHub Models, so the risk is small.
-        if question.hasPrefix("github_pat_") || question.hasPrefix("ghp_") {
+        // shortcut: the key sits in Peek's preferences, not the Keychain; with no credits on it, it can only use free models.
+        if question.hasPrefix("sk-or-") {
             UserDefaults.standard.set(question, forKey: "token")
             draft = ""
-            return messages.append(Message(mine: false, text: "Saved your GitHub token. Ask me anything about your screen."))
+            return messages.append(Message(mine: false, text: "Saved your OpenRouter key. Ask me anything about your screen."))
         }
         guard UserDefaults.standard.string(forKey: "token") != nil else {
             draft = ""
             messages.append(Message(mine: true, text: question))
-            return messages.append(Message(mine: false, text: "Paste your GitHub token here first. It starts with github_pat_."))
+            return messages.append(Message(mine: false, text: "Paste your OpenRouter key here first. Make one free at openrouter.ai/settings/keys. It starts with sk-or-."))
         }
         let control = false // Peek only reads and answers; it never drives the mouse.
         if control, !CGPreflightPostEventAccess() {
@@ -1375,7 +1393,8 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     precondition(streamEvent(#"data: {"choices":[{"delta":{"content":"x = 4"}}]}"#) == .text("x = 4"))
     precondition(streamEvent("data: [DONE]") == .done)
     precondition(streamEvent(#"data: {"choices":[]}"#) == .ignored)
-    precondition(streamEvent(": keep-alive") == .ignored)
+    precondition(streamEvent(": OPENROUTER PROCESSING") == .ignored)
+    precondition(streamEvent(#"data: {"error":{"message":"busy"}}"#) == .failed("busy"))
     precondition(failure(status: 429).contains("free questions"))
 
     // Live check only with PEEK_TOKEN set, so the test never touches the saved token.
