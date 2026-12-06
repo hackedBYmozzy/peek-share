@@ -648,7 +648,8 @@ struct Message: Identifiable {
     private(set) var quiet = false // The current question was typed blind: answers as a note, tasks run with nothing shown.
     @Published var listening = false
     @Published var unread = false // An answer arrived while the chat was closed.
-    @Published var controlling = false // Peek is using the mouse and keyboard for a task.
+    @Published var controlling = false // Peek may act on this ask: the AI decides whether to act or answer.
+    @Published var acting = false // Peek is using the mouse and keyboard right now.
     private let hands = Hands()
     private var step = 0, turnStart = 0
     private let listener = Listener()
@@ -687,7 +688,10 @@ struct Message: Identifiable {
             messages.append(Message(mine: true, text: question))
             return messages.append(Message(mine: false, text: "Paste your OpenRouter key here first. Make one free at openrouter.ai/settings/keys. It starts with sk-or-."))
         }
-        let control = quiet || wantsControl(question) // Blind asks let the AI decide: do the task, or answer.
+        let asked = wantsControl(question)
+        // Always ready to act, and the AI decides; drawing questions and a selected area stay plain questions.
+        // Without Accessibility only clear tasks ask for it; everything else is answered.
+        let control = asked || ((quiet || !(wantsDrawing(question) || focus != nil)) && CGPreflightPostEventAccess())
         if control, !CGPreflightPostEventAccess() {
             CGRequestPostEventAccess()
             if quiet { quiet = false; note = "Turn on Peek in System Settings > Privacy & Security > Accessibility, then ask again." }
@@ -726,7 +730,7 @@ struct Message: Identifiable {
                         }
                     }
                 }
-                let blind = quiet ? " If this is a question rather than a task, do not act: answer it in full, then @do done." : ""
+                let blind = !asked ? " If this is a question rather than a task, do not act: answer it in full, then @do done." : ""
                 let text = control ? "\(question)\n\n\(controlNote(step: 0, size: shot.size))\(blind)" : prompt(for: question, size: shot.size)
                 claude?.send(text, jpeg: shot.jpeg)
             } catch {
@@ -768,6 +772,7 @@ struct Message: Identifiable {
         // A blind question finishes on its first reply without acting: show the answer as a note.
         if quiet, step == 1, finished { note = withoutDrawings(reply) }
         guard !actions.isEmpty else { return stopControl(nil) }
+        acting = true
         guard step <= 60 else { return stopControl("Stopped after 60 steps.") }
         let current = generation, area = drawingArea, size = imageSize
         let mainHeight = NSScreen.screens[0].frame.height
@@ -797,6 +802,7 @@ struct Message: Identifiable {
     func stopControl(_ reason: String?) {
         guard controlling else { return }
         controlling = false
+        acting = false
         quiet = false
         hands.reset()
         if let reason {
@@ -834,6 +840,7 @@ struct Message: Identifiable {
         busy = false
         unread = false
         controlling = false
+        acting = false
     }
 }
 
@@ -1006,7 +1013,7 @@ struct PillView: View {
 
     var body: some View {
         let (icon, tint, status): (String, Color, String) =
-            chat.controlling ? ("cursorarrow.click.2", .cyan, "Doing it · move the mouse to stop")
+            chat.acting ? ("cursorarrow.click.2", .cyan, "Doing it · move the mouse to stop")
             : chat.listening ? ("waveform", .red, chat.draft.isEmpty ? "Listening…" : chat.draft)
             : chat.busy ? ("sparkles", .orange, "Thinking…")
             : !chat.drawings.isEmpty ? ("pencil.tip", .yellow, "Drawing · ⌃⌥C clears")
@@ -1362,7 +1369,7 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
             },
             // An answer that lands while the island is a pill waits there until clicked.
             // While Peek works the screen it shrinks to the pill, lets clicks through, and hands the keyboard back.
-            chat.$controlling.sink { [weak self] on in
+            chat.$acting.sink { [weak self] on in
                 guard let self else { return }
                 if on, !self.chat.quiet { // A blind task runs with nothing on screen.
                     self.set(.pill)
