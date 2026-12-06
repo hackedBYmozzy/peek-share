@@ -86,11 +86,11 @@ final class LocalAI {
         Control mode: when a message ends with a note starting "(Peek: control mode", do the task yourself \
         with the user's mouse and keyboard. Do the user's steps in the exact order given, and when they ask for \
         something a number of times, do it exactly that many times. Each reply starts with where you are, \
-        such as "Step 2 of 3" or "Round 5 of 8", then one short sentence on what you are doing, then up to \
-        eight actions, one per line: "@do click x y", "@do double x y", "@do right x y", "@do type some text", \
+        such as "Step 2 of 3" or "Round 5 of 8", then one short sentence on what you are doing, then as many of the up to \
+        eight actions as you can do safely before needing to see the screen again, one per line: "@do click x y", "@do double x y", "@do right x y", "@do type some text", \
         "@do key cmd+l" (also return, tab, esc, arrows, cmd+shift+t and so on; add x and a number, such as \
         "@do key down x8", to press it that many times), "@do scroll x y down" or up, \
-        "@do wait 2", and "@do done" only when every step and every round is finished or the task cannot go on. Positions are pixels in the \
+        "@do wait 2" (only when a page or app is still loading), and "@do done" only when every step and every round is finished or the task cannot go on. Positions are pixels in the \
         latest screenshot. After your actions you get a new screenshot: check it worked before going on. Click \
         a field before typing in it, and prefer keyboard shortcuts when they are surer than clicks. Never type \
         passwords or payment details, never buy anything, and never send, post, delete or submit anything \
@@ -598,7 +598,7 @@ func keyCombo(_ combo: String) -> (code: CGKeyCode, flags: CGEventFlags)? {
             board.setString(text, forType: .string)
             let mine = board.changeCount
             press(CGKeyCode(kVK_ANSI_V), .maskCommand)
-            try? await Task.sleep(for: .milliseconds(400)) // Let the app read the clipboard first.
+            try? await Task.sleep(for: .milliseconds(200)) // Let the app read the clipboard first.
             if board.changeCount == mine { board.clearContents(); if let saved { board.setString(saved, forType: .string) } }
         case .key(let combo):
             if let (code, flags) = keyCombo(combo) { press(code, flags) }
@@ -781,10 +781,10 @@ struct Message: Identifiable {
                 guard controlling, current == generation else { return }
                 if hands.userMovedMouse { return stopControl("You moved the mouse, so I stopped.") }
                 await hands.perform(action) { screenPoint($0, image: size, area: area, mainHeight: mainHeight) }
-                try? await Task.sleep(for: .milliseconds(350))
+                try? await Task.sleep(for: .milliseconds(120))
             }
             if finished { return stopControl(nil) }
-            try? await Task.sleep(for: .milliseconds(800)) // Let the screen settle.
+            try? await Task.sleep(for: .milliseconds(400)) // Let the screen settle; slow pages get an "@do wait".
             guard controlling, current == generation else { return }
             if hands.userMovedMouse { return stopControl("You moved the mouse, so I stopped.") }
             do {
