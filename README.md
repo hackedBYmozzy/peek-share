@@ -2,10 +2,13 @@
 
 An island at the top of the Mac screen, like the iPhone's Dynamic Island. Ask it about whatever is on the screen, answered for free by AI models on OpenRouter.
 
-- Control-Option-P shows or hides the island as a small pill. Click the pill to open the chat. Control-Option-Space asks by voice.
+- Control-Option-S shows or hides the island as a small pill. Click the pill to open the chat.
+- Control-Option-P asks with nothing on screen: type blind, press Return, and the answer appears as a note at the top right. Esc or Control-Option-P again cancels. Control-Option-Space asks by voice. Control-Option-C clears the note and drawings.
 - Takes one silent screenshot each time you send a question, of the display under the pointer. It never watches in between.
 - Voice is turned into text on the Mac and listens only until you pause.
+- Questions with "where", "show", "find", "draw", "on my screen" and similar get yellow boxes, arrows and curves drawn on the screen.
 - Click the viewfinder to drag a box around part of the screen. Questions then read only that area.
+- Ask it to do something ("open a new tab", "click Next then Save", "do this 8 times") and it uses the mouse and keyboard, up to 60 steps, in your order. Move the mouse or press Control-Option-P to stop it. Needs Accessibility permission.
 - Pick a logo in the ••• menu.
 - Drag the handle at the bottom of the island to resize it.
 - Uses OpenRouter's free models that see the screenshot itself (Gemma 4 and Nemotron VL right now), so it reads math, graphs and pictures. Free, with a limited number of questions per day. Chats stay in memory only.
@@ -20,7 +23,7 @@ Paste this in Terminal. It installs Peek and opens it. Run the same line again l
 curl -fsSL https://raw.githubusercontent.com/hackedBYmozzy/peek-share/main/install.sh | bash
 ```
 
-Then make a free key at https://openrouter.ai/settings/keys (sign up, click Create Key, copy it). Press Control-Option-P, click the pill, and paste the key as your first message. Peek saves it. On the first question, turn on Peek in System Settings > Privacy & Security > Screen & System Audio Recording, then quit Peek from its ••• menu and open it again.
+Then make a free key at https://openrouter.ai/settings/keys (sign up, click Create Key, copy it). Press Control-Option-S, click the pill, and paste the key as your first message. Peek saves it. On the first question, turn on Peek in System Settings > Privacy & Security > Screen & System Audio Recording, then quit Peek from its ••• menu and open it again. To let it click and type for you, also turn on Peek under Accessibility.
 
 ## Build it yourself
 

@@ -47,6 +47,7 @@ fi
 codesign -s "$name" --force $app
 codesign --verify --strict $app
 pkill -x Peek || true
+while pgrep -x Peek >/dev/null; do sleep 0.2; done # The old copy must let go of the shortcuts first.
 mkdir -p ~/Applications
 rm -rf ~/Applications/Peek.app
 cp -R $app ~/Applications/

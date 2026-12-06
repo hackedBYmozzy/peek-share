@@ -10,4 +10,4 @@ rm -rf /Applications/Peek.app
 mv "$tmp/Peek.app" /Applications/
 xattr -dr com.apple.quarantine /Applications/Peek.app 2>/dev/null || true
 open /Applications/Peek.app
-echo "Done. Press Control-Option-P to show Peek."
+echo "Done. Press Control-Option-S to show Peek."
