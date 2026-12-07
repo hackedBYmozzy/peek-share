@@ -1,6 +1,6 @@
 # Peek
 
-An island at the top of the Mac screen, like the iPhone's Dynamic Island. Ask it about whatever is on the screen, answered for free by AI models on OpenRouter.
+An island at the top of the Mac screen, like the iPhone's Dynamic Island. Ask it about whatever is on the screen, answered for free by AI models on OpenRouter or Google AI Studio.
 
 - Control-Option-S shows or hides the island as a small pill. Click the pill to open the chat.
 - Control-Option-P asks with nothing on screen: type blind, press Return, and the answer appears as a note at the top right. Esc or Control-Option-P again cancels. Control-Option-Space asks by voice. Control-Option-C clears the note and drawings.
@@ -13,7 +13,7 @@ An island at the top of the Mac screen, like the iPhone's Dynamic Island. Ask it
 - Drag the handle at the bottom of the island to resize it.
 - Uses OpenRouter's free models that see the screenshot itself (Gemma 4 and Nemotron VL right now), so it reads math, graphs and pictures. Free, with a limited number of questions per day. Chats stay in memory only.
 
-Needs an Apple silicon Mac on macOS 15 or later and a free OpenRouter account.
+Needs an Apple silicon Mac on macOS 15 or later and a free OpenRouter or Google AI Studio account.
 
 ## Install or update
 
@@ -23,7 +23,12 @@ Paste this in Terminal. It installs Peek and opens it. Run the same line again l
 curl -fsSL https://raw.githubusercontent.com/hackedBYmozzy/peek-share/main/install.sh | bash
 ```
 
-Then make a free key at https://openrouter.ai/settings/keys (sign up, click Create Key, copy it). Press Control-Option-S, click the pill, and paste the key as your first message. Peek saves it. On the first question, turn on Peek in System Settings > Privacy & Security > Screen & System Audio Recording, then quit Peek from its ••• menu and open it again. To let it click and type for you, also turn on Peek under Accessibility.
+Then make a free key at either:
+
+- OpenRouter: https://openrouter.ai/settings/keys (sign up, click Create Key, copy it; starts with `sk-or-`), or
+- Google AI Studio: https://aistudio.google.com/apikey (click Create API key, copy it; starts with `AIza`). Uses Gemini Flash.
+
+Press Control-Option-S, click the pill, and paste the key as your first message. Peek saves it. On the first question, turn on Peek in System Settings > Privacy & Security > Screen & System Audio Recording, then quit Peek from its ••• menu and open it again. To let it click and type for you, also turn on Peek under Accessibility.
 
 ## Build it yourself
 

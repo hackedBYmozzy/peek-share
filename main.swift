@@ -6,7 +6,7 @@ import ServiceManagement
 import Speech
 import SwiftUI
 
-// MARK: - AI (OpenRouter)
+// MARK: - AI (OpenRouter or Google AI Studio)
 
 enum Event: Equatable { case text(String), done, failed(String), ignored }
 
@@ -54,14 +54,19 @@ func streamEvent(_ line: String) -> Event {
     return .text(delta)
 }
 
+/// Google AI Studio keys start with "AIza"; every other key is OpenRouter's.
+func isGoogleKey(_ key: String?) -> Bool { key?.hasPrefix("AIza") == true }
+let keyHelp = "Make one free at openrouter.ai/settings/keys (starts with sk-or-) or aistudio.google.com/apikey (starts with AIza)."
+
 /// Turns a failed HTTP status into something the user can act on.
 func failure(status: Int) -> String {
+    let google = isGoogleKey(UserDefaults.standard.string(forKey: "token"))
     switch status {
-    case 401, 403:
+    case 400 where google, 401, 403: // Google answers a bad key with 400.
         UserDefaults.standard.removeObject(forKey: "token")
-        return "That OpenRouter key didn't work. Make a new one at openrouter.ai/settings/keys and paste it here."
+        return "That key didn't work. \(keyHelp) Then paste it here."
     case 429: return "The free AI is busy or today's free questions are used up. Try again in a minute, or tomorrow."
-    default: return "OpenRouter answered with error \(status). Try again."
+    default: return "\(google ? "Google AI Studio" : "OpenRouter") answered with error \(status). Try again."
     }
 }
 
@@ -112,9 +117,13 @@ final class LocalAI {
         }
         let image = ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]] as [String: Any]
         history.append(["role": "user", "text": question, "content": [["type": "text", "text": question], image]])
-        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!, timeoutInterval: 180)
+        let key = UserDefaults.standard.string(forKey: "token") ?? "", google = isGoogleKey(key)
+        // Google AI Studio speaks the same OpenAI-style chat API as OpenRouter.
+        let endpoint = google ? "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+                              : "https://openrouter.ai/api/v1/chat/completions"
+        var request = URLRequest(url: URL(string: endpoint)!, timeoutInterval: 180)
         request.httpMethod = "POST"
-        request.setValue("Bearer \(UserDefaults.standard.string(forKey: "token") ?? "")", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Peek", forHTTPHeaderField: "X-Title")
         let messages = history.map { $0.filter { $0.key != "text" } } // "text" is Peek's own copy, not part of the API.
@@ -123,7 +132,8 @@ final class LocalAI {
             var answer = ""
             do {
                 // "models" makes OpenRouter fall back to the next one when a free model is busy.
-                request.httpBody = try JSONSerialization.data(withJSONObject: ["models": await freeVisionModels(), "messages": messages, "stream": true])
+                let model: (String, Any) = google ? ("model", "gemini-flash-latest") : ("models", await freeVisionModels())
+                request.httpBody = try JSONSerialization.data(withJSONObject: [model.0: model.1, "messages": messages, "stream": true])
                 let (bytes, response) = try await URLSession.shared.bytes(for: request)
                 if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {
                     return DispatchQueue.main.async { onEvent(.failed(failure(status: status))) }
@@ -676,17 +686,18 @@ struct Message: Identifiable {
         let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !busy else { return }
         // shortcut: the key sits in Peek's preferences, not the Keychain; with no credits on it, it can only use free models.
-        if question.hasPrefix("sk-or-") {
+        if question.hasPrefix("sk-or-") || isGoogleKey(question) {
             UserDefaults.standard.set(question, forKey: "token")
             draft = ""
-            if quiet { quiet = false; note = "Saved your OpenRouter key." }
-            return messages.append(Message(mine: false, text: "Saved your OpenRouter key. Ask me anything about your screen."))
+            let saved = "Saved your \(isGoogleKey(question) ? "Google AI Studio" : "OpenRouter") key."
+            if quiet { quiet = false; note = saved }
+            return messages.append(Message(mine: false, text: "\(saved) Ask me anything about your screen."))
         }
         guard UserDefaults.standard.string(forKey: "token") != nil else {
             draft = ""
-            if quiet { quiet = false; note = "Paste your OpenRouter key first (Control-Option-P, paste, Return). Make one free at openrouter.ai/settings/keys." }
+            if quiet { quiet = false; note = "Paste your AI key first (Control-Option-P, paste, Return). \(keyHelp)" }
             messages.append(Message(mine: true, text: question))
-            return messages.append(Message(mine: false, text: "Paste your OpenRouter key here first. Make one free at openrouter.ai/settings/keys. It starts with sk-or-."))
+            return messages.append(Message(mine: false, text: "Paste your AI key here first. \(keyHelp)"))
         }
         let asked = wantsControl(question)
         // Always ready to act, and the AI decides; drawing questions and a selected area stay plain questions.
@@ -1693,6 +1704,7 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     precondition(streamEvent(": OPENROUTER PROCESSING") == .ignored)
     precondition(streamEvent(#"data: {"error":{"message":"busy"}}"#) == .failed("busy"))
     precondition(failure(status: 429).contains("free questions"))
+    precondition(isGoogleKey("AIzaSyX") && !isGoogleKey("sk-or-v1") && !isGoogleKey(nil))
 
     // Live check only with PEEK_TOKEN set, so the test never touches the saved token.
     guard let token = ProcessInfo.processInfo.environment["PEEK_TOKEN"] else { return print("selftest passed (no live check)") }
