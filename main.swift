@@ -1673,7 +1673,7 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     }
 
     private func clamp(_ size: CGSize) -> CGSize {
-        CGSize(width: min(max(size.width, 340), screen.width - 80), height: min(max(size.height, 280), screen.height - 80))
+        CGSize(width: min(max(size.width, 260), screen.width - 80), height: min(max(size.height, 180), screen.height - 80)) // Smallest still fits the toolbar and the text box.
     }
 
     private func resizing() {
