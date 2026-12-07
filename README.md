@@ -9,6 +9,7 @@ An island at the top of the Mac screen, like the iPhone's Dynamic Island. Ask it
 - Questions with "where", "show", "find", "draw", "on my screen" and similar get yellow boxes, arrows and curves drawn on the screen.
 - Click the viewfinder to drag a box around part of the screen. Questions then read only that area.
 - Ask it to do something ("open a new tab", "click Next then Save", "do this 8 times") and it uses the mouse and keyboard, up to 60 steps, in your order. Move the mouse or press Control-Option-P to stop it. Needs Accessibility permission.
+- Change any shortcut in ••• > Shortcuts: pick one, then press the new keys (with Control, Option or Command). Reset Shortcuts puts them back.
 - Pick a logo in the ••• menu.
 - Drag the handle at the bottom of the island to resize it.
 - Uses OpenRouter's free models that see the screenshot itself (Gemma 4 and Nemotron VL right now), so it reads math, graphs and pictures. Free, with a limited number of questions per day. Chats stay in memory only.

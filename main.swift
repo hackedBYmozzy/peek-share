@@ -721,7 +721,7 @@ struct Message: Identifiable {
         }
         guard UserDefaults.standard.string(forKey: "token") != nil else {
             draft = ""
-            if quiet { quiet = false; note = "Paste your AI key first (Control-Option-P, paste, Return). \(keyHelp)" }
+            if quiet { quiet = false; note = "Paste your AI key first (\(shortcutLabel(0)), paste, Return). \(keyHelp)" }
             messages.append(Message(mine: true, text: question))
             return messages.append(Message(mine: false, text: "Paste your AI key here first. \(keyHelp)"))
         }
@@ -994,6 +994,7 @@ enum IslandState { case hidden, pill, expanded }
 
 struct IslandActions {
     let expand, close, selectArea, draw, resizing, resized: () -> Void
+    let shortcut: (Int) -> Void // Record shortcut i; -1 resets them all.
 }
 
 /// A black shape hanging from the top edge that springs between a pill and the full chat.
@@ -1081,6 +1082,7 @@ struct PillView: View {
 
 struct ChatView: View {
     @ObservedObject var chat: Chat
+    @AppStorage("shortcutsChanged") private var shortcutsChanged = 0
     @AppStorage("logo") private var logoName = "Eye"
     let actions: IslandActions
     @FocusState private var focused: Bool
@@ -1105,6 +1107,14 @@ struct ChatView: View {
                 Menu {
                     Picker("Logo", selection: $logoName) {
                         ForEach(logos, id: \.name) { Label($0.name, systemImage: $0.symbol).tag($0.name) }
+                    }
+                    Menu("Shortcuts") {
+                        let _ = shortcutsChanged // Redraw the labels after a change.
+                        ForEach(0..<4, id: \.self) { i in
+                            Button("\(shortcutTitles[i]): \(shortcutLabel(i))…") { actions.shortcut(i) }
+                        }
+                        Divider()
+                        Button("Reset Shortcuts") { actions.shortcut(-1) }
                     }
                     Toggle("Start at Login", isOn: Binding(
                         get: { SMAppService.mainApp.status == .enabled },
@@ -1195,6 +1205,45 @@ struct ChatView: View {
 
 /// Takes typing without pulling focus away from the app you are looking at.
 /// Takes what you type with nothing on screen: Return asks, Esc cancels, Command-V pastes.
+// MARK: - Shortcuts
+
+let shortcutTitles = ["Ask blind", "Clear note and drawings", "Ask by voice", "Show or hide"]
+private let defaultShortcuts = [(kVK_ANSI_P, "P"), (kVK_ANSI_C, "C"), (kVK_Space, "Space"), (kVK_ANSI_S, "S")]
+
+/// Shortcut i (0-3): a key code, Carbon modifiers and the key's name. Control-Option plus a letter unless changed.
+func shortcut(_ i: Int) -> (code: Int, mods: Int, key: String) {
+    let d = UserDefaults.standard
+    if let saved = d.array(forKey: "shortcut\(i)") as? [Int], saved.count == 2, let key = d.string(forKey: "shortcutKey\(i)") {
+        return (saved[0], saved[1], key)
+    }
+    return (defaultShortcuts[i].0, controlKey | optionKey, defaultShortcuts[i].1)
+}
+
+func shortcutLabel(_ i: Int) -> String {
+    let s = shortcut(i)
+    return [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")].filter { s.mods & $0.0 != 0 }.map(\.1).joined() + s.key
+}
+
+/// Takes the next key combo for a shortcut. It needs Control, Option or Command, so plain typing never becomes one.
+final class ShortcutCatcher: NSView {
+    var done: (((code: Int, mods: Int, key: String)?) -> Void)?
+    override var acceptsFirstResponder: Bool { true }
+    override func keyDown(with event: NSEvent) {
+        if Int(event.keyCode) == kVK_Escape { done?(nil); return }
+        let f = event.modifierFlags
+        guard !f.isDisjoint(with: [.control, .option, .command]) else { return NSSound.beep() }
+        var mods = 0
+        if f.contains(.control) { mods |= controlKey }
+        if f.contains(.option) { mods |= optionKey }
+        if f.contains(.shift) { mods |= shiftKey }
+        if f.contains(.command) { mods |= cmdKey }
+        let names = [kVK_Space: "Space", kVK_Return: "Return", kVK_Tab: "Tab", kVK_Delete: "Delete", kVK_UpArrow: "↑",
+                     kVK_DownArrow: "↓", kVK_LeftArrow: "←", kVK_RightArrow: "→"]
+        let key = names[Int(event.keyCode)] ?? event.charactersIgnoringModifiers?.uppercased() ?? "?"
+        done?((Int(event.keyCode), mods, key))
+    }
+}
+
 final class KeyCatcher: NSView {
     var text = "", done: ((String?) -> Void)?
     override var acceptsFirstResponder: Bool { true }
@@ -1385,7 +1434,8 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
             selectArea: { [weak self] in self?.selectArea() },
             draw: { [weak self] in self?.startSketch() },
             resizing: { [weak self] in self?.resizing() },
-            resized: { [weak self] in self?.resized() })
+            resized: { [weak self] in self?.resized() },
+            shortcut: { [weak self] in self?.recordShortcut($0) })
         let host = ClickThroughHost(rootView: IslandView(island: island, chat: chat, actions: actions))
         host.sizingOptions = [] // The window, not the content, decides the size.
         panel.contentView = host
@@ -1529,7 +1579,7 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
         overlay.orderFrontRegardless()
     }
 
-    /// Control-Option-P asks blind, -C clears the note and drawings, -Space listens.
+    /// Shortcuts (Control-Option P, C, Space, S unless changed in ••• > Shortcuts): ask blind, clear, listen, show or hide.
     /// Carbon hot keys need no Accessibility permission.
     private func registerHotKeys() {
         var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -1540,12 +1590,61 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
             MainActor.assumeIsolated { Unmanaged<AppDelegate>.fromOpaque(me!).takeUnretainedValue().hotKey(key.id) }
             return noErr
         }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), nil)
-        for (i, code) in [kVK_ANSI_P, kVK_ANSI_C, kVK_Space, kVK_ANSI_S].enumerated() {
-            RegisterEventHotKey(UInt32(code), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x5045454B, id: UInt32(i + 1)),
+        registerShortcuts()
+        if hotKeys[3] == nil { set(.pill) } // Taken by another app: never leave Peek unreachable.
+    }
+
+    /// (Re)registers the four shortcuts as saved; returns the ones another app has taken.
+    @discardableResult private func registerShortcuts() -> [Int] {
+        unregisterShortcuts()
+        for i in 0..<4 {
+            let s = shortcut(i)
+            RegisterEventHotKey(UInt32(s.code), UInt32(s.mods), EventHotKeyID(signature: 0x5045454B, id: UInt32(i + 1)),
                                 GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &hotKeys[i])
         }
-        for (i, ref) in hotKeys.enumerated() where ref == nil { NSLog("Peek: shortcut \(i + 1) is taken by another app") }
-        if hotKeys[0] == nil { set(.pill) } // Taken by another app: never leave Peek unreachable.
+        return hotKeys.indices.filter { hotKeys[$0] == nil }
+    }
+
+    private func unregisterShortcuts() {
+        for i in hotKeys.indices { if let ref = hotKeys[i] { UnregisterEventHotKey(ref) }; hotKeys[i] = nil }
+    }
+
+    /// Waits for the next key combo and saves it as shortcut i (-1 puts all four back to the defaults).
+    private func recordShortcut(_ i: Int) {
+        let d = UserDefaults.standard
+        func changed() { d.set(d.integer(forKey: "shortcutsChanged") + 1, forKey: "shortcutsChanged") }
+        if i < 0 {
+            for n in 0..<4 { d.removeObject(forKey: "shortcut\(n)"); d.removeObject(forKey: "shortcutKey\(n)") }
+            registerShortcuts(); changed()
+            return chat.note = "Shortcuts are back to Control-Option P, C, Space and S."
+        }
+        unregisterShortcuts() // So pressing a current shortcut records it instead of running it.
+        chat.note = "Press the new shortcut for \(shortcutTitles[i]), with Control, Option or Command. Esc cancels."
+        let recorder = ShortcutCatcher()
+        recorder.done = { [weak self] combo in
+            guard let self else { return }
+            self.typer.orderOut(nil)
+            guard let combo else { self.registerShortcuts(); self.chat.note = nil; return }
+            if let other = (0..<4).first(where: { $0 != i && shortcut($0).code == combo.code && shortcut($0).mods == combo.mods }) {
+                self.registerShortcuts()
+                return self.chat.note = "⚠️ That's already the shortcut for \(shortcutTitles[other])."
+            }
+            let old = (d.array(forKey: "shortcut\(i)"), d.string(forKey: "shortcutKey\(i)"))
+            d.set([combo.code, combo.mods], forKey: "shortcut\(i)")
+            d.set(combo.key, forKey: "shortcutKey\(i)")
+            if self.registerShortcuts().contains(i) { // Another app has it: keep the old one.
+                d.set(old.0, forKey: "shortcut\(i)"); d.set(old.1, forKey: "shortcutKey\(i)")
+                self.registerShortcuts()
+                return self.chat.note = "⚠️ Another app already uses that shortcut. Try a different one."
+            }
+            changed()
+            self.chat.note = "\(shortcutTitles[i]) is now \(shortcutLabel(i))."
+        }
+        typer.hasShadow = false
+        typer.contentView = recorder
+        typer.setFrameOrigin(screenUnderPointer().frame.origin)
+        typer.makeKeyAndOrderFront(nil)
+        typer.makeFirstResponder(recorder)
     }
 
     private func hotKey(_ id: UInt32) {
@@ -1730,6 +1829,7 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     precondition(streamEvent(": OPENROUTER PROCESSING") == .ignored)
     precondition(streamEvent(#"data: {"error":{"message":"busy"}}"#) == .failed("busy"))
     precondition(failure(status: 429).contains("free questions"))
+    if UserDefaults.standard.array(forKey: "shortcut3") == nil { precondition(shortcutLabel(3) == "⌃⌥S" && shortcutLabel(2) == "⌃⌥Space") }
     precondition(isGoogleKey("AIzaSyX") && isGoogleKey("AQ.Ab8RN6") && !isGoogleKey("sk-or-v1") && !isGoogleKey(nil))
 
     // Live check only with PEEK_TOKEN set, so the test never touches the saved token.
