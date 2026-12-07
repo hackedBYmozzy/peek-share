@@ -125,7 +125,8 @@ final class LocalAI {
         // Google AI Studio speaks the same OpenAI-style chat API as OpenRouter.
         let endpoint = google ? "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
                               : "https://openrouter.ai/api/v1/chat/completions"
-        var request = URLRequest(url: URL(string: endpoint)!, timeoutInterval: 180)
+        // A busy Google model can hang instead of answering, so give up on it sooner and try the next.
+        var request = URLRequest(url: URL(string: endpoint)!, timeoutInterval: google ? 40 : 180)
         request.httpMethod = "POST"
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -141,8 +142,13 @@ final class LocalAI {
                 var reply: (URLSession.AsyncBytes, Int)?
                 for (i, model) in tries.enumerated() {
                     if i > 0 { try await Task.sleep(for: .seconds(i == tries.count - 1 ? 3 : 1)) }
-                    request.httpBody = try JSONSerialization.data(withJSONObject: [model.0: model.1, "messages": messages, "stream": true])
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    var body: [String: Any] = [model.0: model.1, "messages": messages, "stream": true]
+                    if google { body["reasoning_effort"] = "low" } // Gemini thinks quietly first; less of it answers much sooner.
+                    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                    guard let (bytes, response) = try? await URLSession.shared.bytes(for: request) else {
+                        if i < tries.count - 1 { continue } // Timed out: next model.
+                        return DispatchQueue.main.async { onEvent(.failed("The free AI didn't answer in time. Try again in a minute.")) }
+                    }
                     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                     reply = (bytes, status)
                     if status == 200 || ![404, 429, 500, 503].contains(status) { break }
