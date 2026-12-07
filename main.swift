@@ -54,9 +54,9 @@ func streamEvent(_ line: String) -> Event {
     return .text(delta)
 }
 
-/// Google AI Studio keys start with "AIza"; every other key is OpenRouter's.
-func isGoogleKey(_ key: String?) -> Bool { key?.hasPrefix("AIza") == true }
-let keyHelp = "Make one free at openrouter.ai/settings/keys (starts with sk-or-) or aistudio.google.com/apikey (starts with AIza)."
+/// Google AI Studio keys start with "AIza" (older) or "AQ" (newer); every other key is OpenRouter's.
+func isGoogleKey(_ key: String?) -> Bool { guard let key else { return false }; return key.hasPrefix("AIza") || key.hasPrefix("AQ") }
+let keyHelp = "Make one free at openrouter.ai/settings/keys (starts with sk-or-) or aistudio.google.com/apikey (starts with AIza or AQ)."
 
 /// Turns a failed HTTP status into something the user can act on.
 func failure(status: Int) -> String {
@@ -1704,7 +1704,7 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     precondition(streamEvent(": OPENROUTER PROCESSING") == .ignored)
     precondition(streamEvent(#"data: {"error":{"message":"busy"}}"#) == .failed("busy"))
     precondition(failure(status: 429).contains("free questions"))
-    precondition(isGoogleKey("AIzaSyX") && !isGoogleKey("sk-or-v1") && !isGoogleKey(nil))
+    precondition(isGoogleKey("AIzaSyX") && isGoogleKey("AQ.Ab8RN6") && !isGoogleKey("sk-or-v1") && !isGoogleKey(nil))
 
     // Live check only with PEEK_TOKEN set, so the test never touches the saved token.
     guard let token = ProcessInfo.processInfo.environment["PEEK_TOKEN"] else { return print("selftest passed (no live check)") }

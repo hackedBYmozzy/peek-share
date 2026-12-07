@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/hackedBYmozzy/peek-share/main/insta
 Then make a free key at either:
 
 - OpenRouter: https://openrouter.ai/settings/keys (sign up, click Create Key, copy it; starts with `sk-or-`), or
-- Google AI Studio: https://aistudio.google.com/apikey (click Create API key, copy it; starts with `AIza`). Uses Gemini Flash.
+- Google AI Studio: https://aistudio.google.com/apikey (click Create API key, copy it; starts with `AQ` or `AIza`). Uses Gemini Flash.
 
 Press Control-Option-S, click the pill, and paste the key as your first message. Peek saves it. On the first question, turn on Peek in System Settings > Privacy & Security > Screen & System Audio Recording, then quit Peek from its ••• menu and open it again. To let it click and type for you, also turn on Peek under Accessibility.
 
