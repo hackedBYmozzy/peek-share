@@ -159,9 +159,25 @@ final class AgyAI: AI {
             let first = conversation == nil
             let text = (first ? "Instructions for this whole conversation:\n\(systemPrompt)\n\n" : "")
                 + "The screenshot for this message is @\(name). Do not use your own tools to run commands or change files; just reply as these instructions say.\n\n\(question)"
+            run(text)
+        } catch {
+            onEvent(.failed(error.localizedDescription))
+        }
+    }
+
+    /// Gemini Flash answers much faster than the default model, which matters most when Peek does a task
+    /// (one run per step). If this plan or CLI version doesn't know it, Peek drops it for good and uses the default.
+    static let fastModel = "gemini-3.8-flash-medium"
+
+    private func run(_ text: String) {
+        let onEvent = onEvent
+        let fast = !UserDefaults.standard.bool(forKey: "agyNoFastModel")
+        var gotText = false
+        do {
             let p = Process(), out = Pipe(), err = Pipe()
             p.executableURL = URL(fileURLWithPath: agyPath)
-            p.arguments = ["-p", text, "--output-format", "stream-json", "--mode", "plan"] + (conversation.map { ["--conversation", $0] } ?? [])
+            p.arguments = ["-p", text, "--output-format", "stream-json", "--mode", "plan"]
+                + (fast ? ["--model", Self.fastModel] : []) + (conversation.map { ["--conversation", $0] } ?? [])
             p.currentDirectoryURL = folder
             p.standardOutput = out
             p.standardError = err
@@ -177,6 +193,12 @@ final class AgyAI: AI {
                     DispatchQueue.main.async {
                         if let id { self?.conversation = id }
                         if event == .ignored { return }
+                        if case .text = event { gotText = true }
+                        if case .failed(let why) = event, fast, !gotText, why.lowercased().contains("model") {
+                            finished = true
+                            UserDefaults.standard.set(true, forKey: "agyNoFastModel")
+                            return self?.run(text) ?? ()
+                        }
                         if event == .done || { if case .failed = event { return true }; return false }() { finished = true }
                         onEvent(event)
                     }
@@ -185,8 +207,12 @@ final class AgyAI: AI {
             p.terminationHandler = { proc in
                 let why = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                     .split(separator: "\n").last.map(String.init) ?? ""
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { // Let the last output lines land first.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in // Let the last output lines land first.
                     guard !finished else { return }
+                    if fast, !gotText, why.lowercased().contains("model") {
+                        UserDefaults.standard.set(true, forKey: "agyNoFastModel")
+                        return self?.run(text) ?? ()
+                    }
                     onEvent(.failed(why.isEmpty ? "Antigravity stopped (exit \(proc.terminationStatus)). Run agy once in Terminal to check you're signed in." : why))
                 }
             }
