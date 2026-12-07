@@ -54,6 +54,9 @@ func streamEvent(_ line: String) -> Event {
     return .text(delta)
 }
 
+/// Gemini models to try in order; a name Google doesn't have just answers 404 and is skipped.
+let geminiModels = ["gemini-flash-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest"]
+
 /// Google AI Studio keys start with "AIza" (older) or "AQ" (newer); every other key is OpenRouter's.
 func isGoogleKey(_ key: String?) -> Bool { guard let key else { return false }; return key.hasPrefix("AIza") || key.hasPrefix("AQ") }
 let keyHelp = "Make one free at openrouter.ai/settings/keys (starts with sk-or-) or aistudio.google.com/apikey (starts with AIza or AQ)."
@@ -65,6 +68,7 @@ func failure(status: Int) -> String {
     case 400 where google, 401, 403: // Google answers a bad key with 400.
         UserDefaults.standard.removeObject(forKey: "token")
         return "That key didn't work. \(keyHelp) Then paste it here."
+    case 500, 503: return "The free AI is overloaded right now. Try again in a minute."
     case 429: return "The free AI is busy or today's free questions are used up. Try again in a minute, or tomorrow."
     default: return "\(google ? "Google AI Studio" : "OpenRouter") answered with error \(status). Try again."
     }
@@ -131,13 +135,20 @@ final class LocalAI {
         task = Task { [weak self] in
             var answer = ""
             do {
-                // "models" makes OpenRouter fall back to the next one when a free model is busy.
-                let model: (String, Any) = google ? ("model", "gemini-flash-latest") : ("models", await freeVisionModels())
-                request.httpBody = try JSONSerialization.data(withJSONObject: [model.0: model.1, "messages": messages, "stream": true])
-                let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {
-                    return DispatchQueue.main.async { onEvent(.failed(failure(status: status))) }
+                // "models" makes OpenRouter fall back to the next one when a free model is busy. Google has no such
+                // option, so Peek tries its models in turn when one is overloaded (503) or missing, then the first again.
+                let tries: [(String, Any)] = google ? geminiModels.map { ("model", $0) } : [("models", await freeVisionModels())]
+                var reply: (URLSession.AsyncBytes, Int)?
+                for (i, model) in tries.enumerated() {
+                    if i > 0 { try await Task.sleep(for: .seconds(i == tries.count - 1 ? 3 : 1)) }
+                    request.httpBody = try JSONSerialization.data(withJSONObject: [model.0: model.1, "messages": messages, "stream": true])
+                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    reply = (bytes, status)
+                    if status == 200 || ![404, 429, 500, 503].contains(status) { break }
                 }
+                guard let (bytes, status) = reply else { return }
+                if status != 200 { return DispatchQueue.main.async { onEvent(.failed(failure(status: status))) } }
                 for try await line in bytes.lines {
                     switch streamEvent(line) {
                     case .text(let t): answer += t; DispatchQueue.main.async { onEvent(.text(t)) }
