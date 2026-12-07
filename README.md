@@ -3,10 +3,10 @@
 An island at the top of the Mac screen, like the iPhone's Dynamic Island. Ask it about whatever is on the screen, answered for free by AI models on OpenRouter or Google AI Studio.
 
 - Control-Option-S shows or hides the island as a small pill. Click the pill to open the chat.
-- Control-Option-P asks with nothing on screen: type blind, press Return, and the answer appears as a note at the top right. Esc or Control-Option-P again cancels. Control-Option-Space asks by voice. Control-Option-C clears the note and drawings.
+- Control-Option-P asks with nothing on screen: type blind, press Return, and the answer appears as a note at the top right. Esc or Control-Option-P again cancels. Control-Option-Space asks by voice. Control-Option-C clears the note. Control-Option-H hides everything at once.
+- Peek's windows stay out of screenshots, screen recordings and screen sharing: you see it, others don't.
 - Takes one silent screenshot each time you send a question, of the display under the pointer. It never watches in between.
 - Voice is turned into text on the Mac and listens only until you pause.
-- Questions with "where", "show", "find", "draw", "on my screen" and similar get yellow boxes, arrows and curves drawn on the screen.
 - Click the viewfinder to drag a box around part of the screen. Questions then read only that area.
 - Ask it to do something ("open a new tab", "click Next then Save", "do this 8 times") and it uses the mouse and keyboard, up to 60 steps, in your order. Move the mouse or press Control-Option-P to stop it. Needs Accessibility permission.
 - Change any shortcut in ••• > Shortcuts: pick one, then press the new keys (with Control, Option or Command). Reset Shortcuts puts them back.

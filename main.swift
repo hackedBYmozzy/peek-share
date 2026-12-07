@@ -10,19 +10,6 @@ import SwiftUI
 
 enum Event: Equatable { case text(String), done, failed(String), ignored }
 
-let drawNote = "(Peek: draw on the screen for this answer."
-
-/// Questions about where something is, or asking to show, point or draw, get drawings.
-func wantsDrawing(_ question: String) -> Bool {
-    question.lowercased().range(of: #"\b(where|show|find|locate|point|draw|highlight|circle|mark|underline)\b|on (my |the )?screen"#,
-                                options: .regularExpression) != nil
-}
-
-/// Claude places boxes far more accurately in pixels than on a 0-1000 scale, so it gets the image size.
-func prompt(for question: String, size: CGSize) -> String {
-    wantsDrawing(question) ? "\(question)\n\n\(drawNote) The screenshot is \(Int(size.width)) by \(Int(size.height)) pixels.)" : question
-}
-
 /// OpenRouter's free models that read images, best at math first. Free models come and go,
 /// so the list is checked once per launch and "openrouter/free" (any free model) is the last resort.
 var visionModels: [String]?
@@ -80,17 +67,8 @@ let systemPrompt = """
         \
         Each message includes a screenshot of the screen as it looks right now. Use the newest one. \
         Sometimes the screenshot is only an area of the screen the user selected to focus on. \
-        You can draw on the user's screen. Draw only when a message ends with a note starting "\(drawNote)", and then always \
-        draw: outline or point at exactly what they asked about. Never draw otherwise. Put each drawing on its \
-        own line. Coordinates are pixels in the screenshot, counted from its top-left corner: "@draw box x1 y1 x2 y2 label" outlines something, \
-        "@draw shape x1 y1 x2 y2 x3 y3 ... label" traces a region with straight edges through its 3 to 8 corners in order, \
-        for example a triangle or trapezoid of area under a graph (use it instead of a box whenever the region is not a rectangle), and \
-        "@draw arrow fromX fromY toX toY label" points at it, and "@draw curve x1 y1 x2 y2 x3 y3 ... label" \
-        sketches a smooth line through 6 to 20 points, for example the shape of a graph. Keep drawings clean: \
-        use as few as the answer needs and never more than five, make boxes snug, and never let two drawings \
-        mark the same thing. Number labels 1, 2, 3 in order without repeating a number, keep each label to \
-        two to four words, and match the numbers to the steps of your answer. Never mention coordinates in \
-        your text. \
+        You cannot draw on the screen: never offer to, never say you are drawing, and never write @draw lines. \
+        Say where things are in words instead. \
         Control mode: when a message ends with a note starting "(Peek: control mode", do the task yourself \
         with the user's mouse and keyboard. Do the user's steps in the exact order given, and when they ask for \
         something a number of times, do it exactly that many times. Each reply starts with where you are, \
@@ -361,22 +339,6 @@ struct Drawing: Equatable {
 func isDrawingLine(_ line: Substring) -> Bool {
     let t = line.trimmingCharacters(in: .whitespaces)
     return t.hasPrefix("@draw") || t.hasPrefix("@do ") || (!t.isEmpty && ("@draw".hasPrefix(t) || "@do ".hasPrefix(t)))
-}
-
-/// Reads drawings given in screenshot pixels and stores them on a 0-1000 scale.
-func parseDrawings(_ text: String, size: CGSize) -> [Drawing] {
-    text.split(separator: "\n").compactMap { line in
-        let parts = line.split(separator: " ", omittingEmptySubsequences: true)
-        guard parts.count >= 6, parts[0] == "@draw", let kind = Drawing.Kind(rawValue: String(parts[1])) else { return nil }
-        // Numbers come in x y pairs; a curve or shape takes as many as it likes, the label is the rest.
-        var numbers = parts.dropFirst(2).prefix { Double($0) != nil }.compactMap { Double($0) }
-        if kind == .box || kind == .arrow { numbers = Array(numbers.prefix(4)) }
-        numbers = Array(numbers.prefix(numbers.count / 2 * 2))
-        guard numbers.count >= (kind == .shape ? 6 : 4) else { return nil }
-        let points = numbers.enumerated().map { i, v in min(max(v * 1000 / Double(i % 2 == 0 ? size.width : size.height), 0), 1000) }
-        let label = parts.dropFirst(2 + numbers.count).joined(separator: " ")
-        return Drawing(kind: kind, points: points, label: label)
-    }
 }
 
 /// Text to show in the chat: everything except drawing commands, even half-streamed ones.
@@ -845,9 +807,9 @@ struct Message: Identifiable {
             return messages.append(Message(mine: false, text: "Paste your AI key here first. \(keyHelp)"))
         }
         let asked = wantsControl(question)
-        // Always ready to act, and the AI decides; drawing questions and a selected area stay plain questions.
+        // Always ready to act, and the AI decides; a selected area stays a plain question.
         // Without Accessibility only clear tasks ask for it; everything else is answered.
-        let control = asked || ((quiet || !(wantsDrawing(question) || focus != nil)) && CGPreflightPostEventAccess())
+        let control = asked || ((quiet || focus == nil) && CGPreflightPostEventAccess())
         if control, !CGPreflightPostEventAccess() {
             CGRequestPostEventAccess()
             if quiet { quiet = false; note = "Turn on Peek in System Settings > Privacy & Security > Accessibility, then ask again." }
@@ -888,7 +850,7 @@ struct Message: Identifiable {
                     claude = usesAgy ? try AgyAI(onEvent: onEvent) : try LocalAI(onEvent: onEvent)
                 }
                 let blind = !asked ? " If this is a question rather than a task, do not act: answer it in full, then @do done." : ""
-                let text = control ? "\(question)\n\n\(controlNote(step: 0, size: shot.size))\(blind)" : prompt(for: question, size: shot.size)
+                let text = control ? "\(question)\n\n\(controlNote(step: 0, size: shot.size))\(blind)" : question
                 claude?.send(text, jpeg: shot.jpeg)
             } catch {
                 if current == generation { handle(.failed(error.localizedDescription)) }
@@ -902,7 +864,6 @@ struct Message: Identifiable {
         case .done:
             if controlling { return nextStep() }
             if quiet { quiet = false; note = withoutDrawings(messages[messages.count - 1].text) }
-            drawings = parseDrawings(messages[messages.count - 1].text, size: imageSize) // Before busy, so the island stays a pill.
             busy = false
         case .failed(let why):
             if quiet { quiet = false; note = "⚠️ \(why)" }
@@ -1113,7 +1074,7 @@ enum IslandState { case hidden, pill, expanded }
 }
 
 struct IslandActions {
-    let expand, close, selectArea, draw, resizing, resized: () -> Void
+    let expand, close, selectArea, resizing, resized: () -> Void
     let shortcut: (Int) -> Void // Record shortcut i; -1 resets them all.
 }
 
@@ -1174,7 +1135,6 @@ struct PillView: View {
             chat.acting ? ("cursorarrow.click.2", .cyan, "Doing it · move the mouse to stop")
             : chat.listening ? ("waveform", .red, chat.draft.isEmpty ? "Listening…" : chat.draft)
             : chat.busy ? ("sparkles", .orange, "Thinking…")
-            : !chat.drawings.isEmpty ? ("pencil.tip", .yellow, "Drawing · ⌃⌥C clears")
             : chat.unread ? ("text.bubble.fill", .green, "Answer ready")
             : (logo(logoName).symbol, logo(logoName).ink, "Peek")
         let symbol = Image(systemName: icon).foregroundStyle(tint)
@@ -1217,12 +1177,6 @@ struct ChatView: View {
                 Spacer()
                 Button(action: actions.selectArea) { Image(systemName: "viewfinder") }
                     .help("Select an area to focus on").accessibilityLabel("Select an area to focus on")
-                Button(action: actions.draw) { Image(systemName: "scribble") }
-                    .help("Draw on the screen yourself (Control-Option-C clears)").accessibilityLabel("Draw on the screen")
-                if !chat.drawings.isEmpty {
-                    Button { chat.drawings = [] } label: { Image(systemName: "pencil.slash") }
-                        .help("Clear drawings (Control-Option-C)").accessibilityLabel("Clear drawings")
-                }
                 Button(action: chat.reset) { Image(systemName: "square.and.pencil") }
                     .help("New chat").accessibilityLabel("New chat")
                 Menu {
@@ -1234,7 +1188,7 @@ struct ChatView: View {
                     }
                     Menu("Shortcuts") {
                         let _ = shortcutsChanged // Redraw the labels after a change.
-                        ForEach(0..<4, id: \.self) { i in
+                        ForEach(0..<5, id: \.self) { i in
                             Button("\(shortcutTitles[i]): \(shortcutLabel(i))…") { actions.shortcut(i) }
                         }
                         Divider()
@@ -1255,7 +1209,7 @@ struct ChatView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         if chat.messages.isEmpty {
-                            Text("Ask about anything on your screen. Say \"where\", \"show me\" or \"draw\" and I'll point it out.")
+                            Text("Ask about anything on your screen.")
                                 .foregroundStyle(.secondary)
                         }
                         ForEach(chat.messages) { bubble($0) }
@@ -1331,10 +1285,10 @@ struct ChatView: View {
 /// Takes what you type with nothing on screen: Return asks, Esc cancels, Command-V pastes.
 // MARK: - Shortcuts
 
-let shortcutTitles = ["Ask blind", "Clear note and drawings", "Ask by voice", "Show or hide"]
-private let defaultShortcuts = [(kVK_ANSI_P, "P"), (kVK_ANSI_C, "C"), (kVK_Space, "Space"), (kVK_ANSI_S, "S")]
+let shortcutTitles = ["Ask blind", "Clear note", "Ask by voice", "Show or hide", "Hide everything"]
+private let defaultShortcuts = [(kVK_ANSI_P, "P"), (kVK_ANSI_C, "C"), (kVK_Space, "Space"), (kVK_ANSI_S, "S"), (kVK_ANSI_H, "H")]
 
-/// Shortcut i (0-3): a key code, Carbon modifiers and the key's name. Control-Option plus a letter unless changed.
+/// Shortcut i (0-4): a key code, Carbon modifiers and the key's name. Control-Option plus a letter unless changed.
 func shortcut(_ i: Int) -> (code: Int, mods: Int, key: String) {
     let d = UserDefaults.standard
     if let saved = d.array(forKey: "shortcut\(i)") as? [Int], saved.count == 2, let key = d.string(forKey: "shortcutKey\(i)") {
@@ -1386,95 +1340,66 @@ final class KeyCatcher: NSView {
     }
 }
 
+/// SkyLight's window-sharing call, bound at runtime: `CGSSetWindowSharingState` is private, and
+/// AppKit's own setter is the thing the macOS 26 state bug corrupts, so it is never relied on alone.
+private enum SkyLight {
+    private static let lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW)
+    typealias SetSharing = @convention(c) (Int32, UInt32, Int32) -> Int32
+    typealias MainConnection = @convention(c) () -> Int32
+    static let setSharing: SetSharing? = lib.flatMap { dlsym($0, "CGSSetWindowSharingState") }
+        .map { unsafeBitCast($0, to: SetSharing.self) }
+    static let mainConnection: MainConnection? = lib.flatMap { dlsym($0, "CGSMainConnectionID") }
+        .map { unsafeBitCast($0, to: MainConnection.self) }
+}
 final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
 
     init(size: NSSize) {
         super.init(contentRect: NSRect(origin: .zero, size: size),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        level = .floating
+        level = .popUpMenu
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         backgroundColor = .clear
         isOpaque = false
         hasShadow = true
         hidesOnDeactivate = false
-    }
-}
-
-/// Drawing by hand: drag to draw, Z undoes, C clears, Esc finishes.
-final class Sketch: NSView {
-    var done: () -> Void = {}
-    var drawing = true { didSet { needsDisplay = true; window?.invalidateCursorRects(for: self) } }
-    var isEmpty: Bool { lines.isEmpty }
-    private var lines: [CAShapeLayer] = []
-    private var points: [CGPoint] = []
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
+        sharingType = .none
     }
 
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var acceptsFirstResponder: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func resetCursorRects() { if drawing { addCursorRect(bounds, cursor: .crosshair) } }
-
-    override func draw(_: NSRect) {
-        guard drawing else { return }
-        // A faint tint, not clear: fully clear pixels let clicks fall through to the app below.
-        NSColor.black.withAlphaComponent(0.08).setFill()
-        bounds.fill()
-        let hint = "Drag to draw. Z undoes, C clears, Esc finishes." as NSString
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15, weight: .medium),
-                                                    .foregroundColor: NSColor.white,
-                                                    .backgroundColor: NSColor.black.withAlphaComponent(0.6)]
-        let size = hint.size(withAttributes: attrs)
-        hint.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: 40), withAttributes: attrs)
+    /// WindowServer's real state. The `sharingType` getter misreports it on macOS 26, so it is read back.
+    func sharingState() -> Int? {
+        guard windowNumber > 0,
+              let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(windowNumber))
+                as? [[String: Any]] else { return nil }
+        return list.first?[kCGWindowSharingState as String] as? Int
     }
 
-    override func mouseDown(with event: NSEvent) {
-        guard drawing, let root = layer else { return }
-        points = [convert(event.locationInWindow, from: nil)]
-        let line = CAShapeLayer()
-        line.fillColor = nil
-        line.strokeColor = NSColor.systemRed.cgColor
-        line.lineWidth = 4
-        line.lineCap = .round
-        line.lineJoin = .round
-        root.addSublayer(line)
-        lines.append(line)
-        update()
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard drawing, !lines.isEmpty else { return }
-        points.append(convert(event.locationInWindow, from: nil))
-        update()
-    }
-
-    /// Curves through midpoints smooth the mouse's jitter, as in DrawingView.
-    private func update() {
-        let path = CGMutablePath()
-        path.move(to: points[0])
-        for (p, q) in zip(points.dropFirst(), points.dropFirst(2)) {
-            path.addQuadCurve(to: CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2), control: p)
+    /// Keeps the window out of every capture. Anything that re-registers the window writes
+    /// `.readWrite` back, so this runs after each of those, and again from the timer in AppDelegate.
+    func reassert() {
+        guard windowNumber > 0, isVisible else { return }
+        let wasKey = isKeyWindow
+        if let cid = SkyLight.mainConnection?(), let set = SkyLight.setSharing {
+            _ = set(cid, UInt32(windowNumber), 0)
         }
-        path.addLine(to: points[points.count - 1]) // A single click still leaves a dot.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        lines.last?.path = path
-        CATransaction.commit()
-    }
-
-    override func keyDown(with event: NSEvent) {
-        switch (event.keyCode, event.charactersIgnoringModifiers?.lowercased()) {
-        case (UInt16(kVK_Escape), _): done()
-        case (_, "z"): lines.popLast()?.removeFromSuperlayer()
-        case (_, "c"): lines.forEach { $0.removeFromSuperlayer() }; lines = []
-        default: super.keyDown(with: event)
+        sharingType = .none
+        // macOS 26 drops a repeated `.none`. A re-order forces WindowServer to re-register the state.
+        if sharingState() != 0 {
+            super.orderOut(nil)
+            super.orderFrontRegardless()
+            if let cid = SkyLight.mainConnection?(), let set = SkyLight.setSharing {
+                _ = set(cid, UInt32(windowNumber), 0)
+            }
+            sharingType = .none
+            if wasKey { super.makeKey() }
         }
     }
+
+    override func orderFrontRegardless() { super.orderFrontRegardless(); reassert() }
+    override func makeKeyAndOrderFront(_ sender: Any?) { super.makeKeyAndOrderFront(sender); reassert() }
+    override func makeKey() { super.makeKey(); reassert() }
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) { super.setFrame(frameRect, display: flag); reassert() }
+    override func setFrameOrigin(_ point: NSPoint) { super.setFrameOrigin(point); reassert() }
 }
 
 /// Full-screen dimmed overlay: drag a box, or press Esc or click to cancel.
@@ -1539,13 +1464,13 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     private let overlay = Panel(size: .zero)
     private let drawingView = DrawingView()
     private var watches: [Any] = []
-    private var hotKeys: [EventHotKeyRef?] = [nil, nil, nil, nil]
+    private var hotKeys: [EventHotKeyRef?] = [nil, nil, nil, nil, nil]
+    private var stealthTimer: Timer?
     private let typer = Panel(size: NSSize(width: 1, height: 1)) // Invisible: only there to take the keyboard.
     private let catcher = KeyCatcher()
     private var screen = CGRect.zero
     private var resizeStart: (mouse: NSPoint, size: CGSize)?
     private var pickers: [Panel] = []
-    private var sketches: [Panel] = []
 
     func applicationDidFinishLaunching(_: Notification) {
         buildEditMenu()
@@ -1556,7 +1481,6 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
             expand: { [weak self] in self?.set(.expanded) },
             close: { [weak self] in self?.set(.pill) },
             selectArea: { [weak self] in self?.selectArea() },
-            draw: { [weak self] in self?.startSketch() },
             resizing: { [weak self] in self?.resizing() },
             resized: { [weak self] in self?.resized() },
             shortcut: { [weak self] in self?.recordShortcut($0) })
@@ -1566,6 +1490,8 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
         overlay.ignoresMouseEvents = true
         overlay.hasShadow = false
         overlay.contentView = drawingView
+        panel.reassert()
+        overlay.reassert()
 
         // Publishers fire before the value changes, so each sink uses the value it is handed.
         watches = [
@@ -1601,8 +1527,24 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
                 guard let self, self.island.state != .hidden else { return }
                 self.pickScreen()
                 self.panel.setFrame(self.frame(for: self.island.state), display: true)
+                self.reassertStealth()
             }
         })
+        // Space switches, app switches and un-hides all re-register windows with WindowServer.
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSApplication.didUnhideNotification] {
+            let center = name.rawValue.hasPrefix("NSWorkspace") ? NSWorkspace.shared.notificationCenter : NotificationCenter.default
+            watches.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reassertStealth() }
+            })
+        }
+        watches.append(NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification,
+                                                              object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reassertStealth() }
+        })
+        // macOS 26 loses the state on its own; a slow sweep catches what the events miss.
+        stealthTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reassertStealth() }
+        }
         // Only the installed app adds itself to login items, never a test copy.
         if Bundle.main.bundleIdentifier == "com.hackedbymozzy.peek", !UserDefaults.standard.bool(forKey: "launched") {
             UserDefaults.standard.set(true, forKey: "launched")
@@ -1616,7 +1558,10 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
         if CommandLine.arguments.contains("--open") { set(.expanded) }
     }
 
-    func applicationWillTerminate(_: Notification) { chat.reset() }
+    func applicationWillTerminate(_: Notification) {
+        stealthTimer?.invalidate()
+        chat.reset()
+    }
 
     // Opening the app again also shows the island, in case the shortcut is taken.
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -1721,7 +1666,7 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     /// (Re)registers the four shortcuts as saved; returns the ones another app has taken.
     @discardableResult private func registerShortcuts() -> [Int] {
         unregisterShortcuts()
-        for i in 0..<4 {
+        for i in 0..<5 {
             let s = shortcut(i)
             RegisterEventHotKey(UInt32(s.code), UInt32(s.mods), EventHotKeyID(signature: 0x5045454B, id: UInt32(i + 1)),
                                 GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &hotKeys[i])
@@ -1738,9 +1683,9 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
         let d = UserDefaults.standard
         func changed() { d.set(d.integer(forKey: "shortcutsChanged") + 1, forKey: "shortcutsChanged") }
         if i < 0 {
-            for n in 0..<4 { d.removeObject(forKey: "shortcut\(n)"); d.removeObject(forKey: "shortcutKey\(n)") }
+            for n in 0..<5 { d.removeObject(forKey: "shortcut\(n)"); d.removeObject(forKey: "shortcutKey\(n)") }
             registerShortcuts(); changed()
-            return chat.note = "Shortcuts are back to Control-Option P, C, Space and S."
+            return chat.note = "Shortcuts are back to Control-Option P, C, Space, S and H."
         }
         unregisterShortcuts() // So pressing a current shortcut records it instead of running it.
         chat.note = "Press the new shortcut for \(shortcutTitles[i]), with Control, Option or Command. Esc cancels."
@@ -1749,7 +1694,7 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
             guard let self else { return }
             self.typer.orderOut(nil)
             guard let combo else { self.registerShortcuts(); self.chat.note = nil; return }
-            if let other = (0..<4).first(where: { $0 != i && shortcut($0).code == combo.code && shortcut($0).mods == combo.mods }) {
+            if let other = (0..<5).first(where: { $0 != i && shortcut($0).code == combo.code && shortcut($0).mods == combo.mods }) {
                 self.registerShortcuts()
                 return self.chat.note = "⚠️ That's already the shortcut for \(shortcutTitles[other])."
             }
@@ -1776,12 +1721,28 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
         case 1:
             if chat.controlling { return chat.stopControl("Stopped.") }
             typeBlind()
-        case 2: chat.note = nil; chat.drawings = []; clearSketch()
+        case 2: chat.note = nil; chat.drawings = []
         case 4: set(island.state == .hidden ? .pill : .hidden)
+        case 5: hideEverything()
         default:
             if island.state == .hidden { set(.pill) }
             chat.toggleListening()
         }
+    }
+
+    /// Puts every panel away at once: a task stops, ink and notes go, the island hides.
+    private func hideEverything() {
+        chat.stopControl(nil)
+        pickers.forEach { $0.orderOut(nil) }
+        pickers = []
+        overlay.orderOut(nil)
+        typer.orderOut(nil)
+        set(.hidden)
+    }
+
+    /// Sweeps every live panel back to invisible-to-capture.
+    private func reassertStealth() {
+        for panel in [self.panel, self.overlay, self.typer] + pickers { panel.reassert() }
     }
 
     /// Takes the keyboard with nothing on screen until Return (ask) or Esc; pressing the shortcut again cancels.
@@ -1831,52 +1792,6 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
         set(.expanded)
     }
 
-    /// Draw-by-hand mode on every screen. Old ink stays, so pressing the button again keeps adding to it.
-    private func startSketch() {
-        set(.hidden)
-        if sketches.isEmpty {
-            for screen in NSScreen.screens {
-                let panel = Panel(size: screen.frame.size)
-                panel.setFrame(screen.frame, display: false)
-                panel.hasShadow = false
-                let view = Sketch(frame: NSRect(origin: .zero, size: screen.frame.size))
-                view.done = { [weak self] in self?.finishSketch() }
-                panel.contentView = view
-                sketches.append(panel)
-            }
-        }
-        let pointerScreen = screenUnderPointer()
-        for panel in sketches {
-            guard let view = panel.contentView as? Sketch else { continue }
-            view.drawing = true
-            panel.ignoresMouseEvents = false
-            panel.level = .screenSaver
-            if panel.screen == pointerScreen || panel.frame == pointerScreen.frame {
-                panel.makeKeyAndOrderFront(nil)
-                panel.makeFirstResponder(view)
-            } else {
-                panel.orderFrontRegardless()
-            }
-        }
-    }
-
-    /// Esc: the ink stays on screen but clicks and keys go back to the apps underneath.
-    private func finishSketch() {
-        for panel in sketches {
-            (panel.contentView as? Sketch)?.drawing = false
-            panel.ignoresMouseEvents = true
-            panel.level = .floating
-            if panel.isKeyWindow { panel.orderOut(nil); panel.orderFrontRegardless() } // Hand the keyboard back.
-        }
-        if sketches.allSatisfy({ ($0.contentView as? Sketch)?.isEmpty ?? true }) { clearSketch() }
-        set(.pill)
-    }
-
-    private func clearSketch() {
-        sketches.forEach { $0.orderOut(nil) }
-        sketches = []
-    }
-
     // Without an Edit menu, Cmd-C / Cmd-V do nothing in the text field.
     private func buildEditMenu() {
         let edit = NSMenu(title: "Edit")
@@ -1897,8 +1812,6 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
 /// Parser checks, then a real two-turn chat: `Peek --selftest`
 @MainActor func selfTest() {
 
-    for q in ["where is the bookmark about class details", "Show me the save button", "draw on my screen how to graph f'(x)",
-              "explain on my screen", "Can you find the error?", "what's the point of this?"] { precondition(wantsDrawing(q), q) }
     for q in ["open the class details bookmark", "Click Class Details", "can you play the next video", "scroll down for me",
               "take over and fill out this form", "press next then save", "do this same thing 8 times"] { precondition(wantsControl(q), q) }
     for q in ["where is the bookmark", "explain this graph", "what does this button do", "how do I open settings?"] {
@@ -1914,13 +1827,6 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     precondition(screenPoint(CGPoint(x: 784, y: 509), image: CGSize(width: 1568, height: 1018),
                              area: CGRect(x: -1512, y: -124, width: 1512, height: 982), mainHeight: 858) == CGPoint(x: -756, y: 491))
     precondition(withoutDrawings("Clicking it.\n@do click 1 2\n@do") == "Clicking it.")
-    for q in ["what color is the background", "explain this graph", "summarize this page"] { precondition(!wantsDrawing(q), q) }
-    precondition(parseDrawings("hi\n@draw box 10 20 1200 40 1 Save button\n@draw arrow 1 2 3\n@draw arrow 5 6 7 8",
-                               size: CGSize(width: 1000, height: 1000))
-        == [Drawing(kind: .box, points: [10, 20, 1000, 40], label: "1 Save button"),
-            Drawing(kind: .arrow, points: [5, 6, 7, 8], label: "")])
-    precondition(parseDrawings("@draw curve 0 0 100 50 200 0 3 f' curve", size: CGSize(width: 200, height: 100))
-        == [Drawing(kind: .curve, points: [0, 0, 500, 500, 1000, 0], label: "3 f' curve")])
     // Labels for crowded drawings never overlap each other.
     let crowd = [Drawing(kind: .box, points: [240, 260, 290, 330], label: "1 flat spot: peak"),
                  Drawing(kind: .box, points: [300, 340, 340, 400], label: "2 flat spot: valley"),
@@ -1935,13 +1841,10 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     let square = strokes(for: Drawing(kind: .box, points: [0, 0, 1000, 1000], label: ""), in: CGSize(width: 200, height: 100))
     precondition(square.count == 1 && length(square[0]) > 600)
     precondition(strokes(for: Drawing(kind: .arrow, points: [0, 0, 500, 500], label: ""), in: CGSize(width: 200, height: 100)).count == 3)
-    precondition(parseDrawings("@draw shape 0 100 100 0 200 100 1 triangle: 6\n@draw shape 1 2 3 4 x", size: CGSize(width: 200, height: 100))
-        == [Drawing(kind: .shape, points: [0, 1000, 500, 0, 1000, 1000], label: "1 triangle: 6")])
     let tri = strokes(for: Drawing(kind: .shape, points: [0, 1000, 500, 0, 1000, 1000], label: ""), in: CGSize(width: 200, height: 100))
     precondition(tri.count == 1 && tri[0].first == tri[0].last)
     let curve = smoothCurve([.zero, CGPoint(x: 10, y: 10), CGPoint(x: 20, y: 0)])
     precondition(curve.first == .zero && curve.last == CGPoint(x: 20, y: 0) && curve.count == 17)
-    precondition(parseDrawings("@draw box 784 0 1568 657 x", size: CGSize(width: 1568, height: 657))[0].points == [500, 0, 1000, 1000])
     precondition(viewPoint(500, 250, in: CGSize(width: 200, height: 100)) == CGPoint(x: 100, y: 75))
     // Top-left 100x50 of a 1512x982 display placed left of the main one.
     precondition(displayRect(CGRect(x: -1512, y: 932, width: 100, height: 50), on: CGRect(x: -1512, y: 0, width: 1512, height: 982))
@@ -1959,6 +1862,15 @@ final class ClickThroughHost<V: View>: NSHostingView<V> {
     precondition(agyEvent(#"{"event":"step_update","step_update":{"step_type":"tool","tool_name":"read_file"}}"#).event == .ignored)
     precondition(agyEvent(#"{"event":"result","result":{"status":"ERROR","error":"quota"}}"#).event == .failed("quota"))
     precondition(agyEvent(#"{"event":"result","result":{"status":"SUCCESS","conversation_id":"c1"}}"#).event == .done)
+    // Every panel stays out of capture, and keeps doing so after a re-assert.
+    let stealth = Panel(size: NSSize(width: 10, height: 10))
+    stealth.orderFrontRegardless()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    precondition(stealth.sharingType == .none)
+    precondition(stealth.sharingState() == 0, "sharing state \(String(describing: stealth.sharingState()))")
+    stealth.reassert()
+    precondition(stealth.sharingState() == 0, "reassert lost the sharing state")
+    stealth.orderOut(nil)
     precondition(isGoogleKey("AIzaSyX") && isGoogleKey("AQ.Ab8RN6") && !isGoogleKey("sk-or-v1") && !isGoogleKey(nil))
 
     // Live check only with PEEK_TOKEN set, so the test never touches the saved token.
