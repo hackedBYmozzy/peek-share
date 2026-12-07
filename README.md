@@ -29,7 +29,15 @@ Then make a free key at either:
 - OpenRouter: https://openrouter.ai/settings/keys (sign up, click Create Key, copy it; starts with `sk-or-`), or
 - Google AI Studio: https://aistudio.google.com/apikey (click Create API key, copy it; starts with `AQ` or `AIza`). Uses Gemini Flash.
 
-Press Control-Option-S, click the pill, and paste the key as your first message. Peek saves it. On the first question, turn on Peek in System Settings > Privacy & Security > Screen & System Audio Recording, then quit Peek from its ••• menu and open it again. To let it click and type for you, also turn on Peek under Accessibility.
+Or, with Google AI Pro, use your Gemini Pro plan instead of a key: install the Antigravity CLI, sign in, and finish its first-run setup by running this once in Terminal:
+
+```bash
+curl -fsSL https://antigravity.google/cli/install.sh | bash && ~/.local/bin/agy
+```
+
+Then quit it, open Peek's ••• menu and turn on Use Gemini Pro (Antigravity). It counts toward your Pro limits and is slower than a key, since each answer starts the CLI.
+
+With a key: press Control-Option-S, click the pill, and paste the key as your first message. Peek saves it. On the first question, turn on Peek in System Settings > Privacy & Security > Screen & System Audio Recording, then quit Peek from its ••• menu and open it again. To let it click and type for you, also turn on Peek under Accessibility.
 
 ## Build it yourself
 
