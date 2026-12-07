@@ -148,7 +148,16 @@ final class LocalAI {
                     if status == 200 || ![404, 429, 500, 503].contains(status) { break }
                 }
                 guard let (bytes, status) = reply else { return }
-                if status != 200 { return DispatchQueue.main.async { onEvent(.failed(failure(status: status))) } }
+                if status != 200 {
+                    // Google's own reason (like "model overloaded") says more than the number alone.
+                    var body = ""
+                    for try await line in bytes.lines { body += line; if body.count > 4000 { break } }
+                    let reason = ((try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [[String: Any]] ?? [])
+                        .compactMap { ($0["error"] as? [String: Any])?["message"] as? String }.first
+                        ?? ((try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]).flatMap { ($0["error"] as? [String: Any])?["message"] as? String }
+                    let text = failure(status: status) + (reason.map { " (\($0))" } ?? "")
+                    return DispatchQueue.main.async { onEvent(.failed(text)) }
+                }
                 for try await line in bytes.lines {
                     switch streamEvent(line) {
                     case .text(let t): answer += t; DispatchQueue.main.async { onEvent(.text(t)) }
